@@ -4,7 +4,7 @@ from odoo import models, fields, api, _
 from lxml import etree
 from odoo.tools.float_utils import float_compare
 
-from odoo.exceptions import UserError, ValidationError
+from odoo.exceptions import AccessError, UserError, ValidationError
 
 
 class StockScrapInh(models.Model):
@@ -386,9 +386,18 @@ class AccountPaymentInh(models.Model):
         self.state = 'draft'
 
     def action_manager_approve(self):
-        record = super(AccountPaymentInh,self.with_context(manager_approval_from_payment=True)).action_post()
+        if not self.env.user.has_group('approval_so_po.group_payment_manager'):
+            raise AccessError(_("Only a payment manager can approve payments."))
+        if any(payment.state != 'manager' for payment in self):
+            raise UserError(_("Only payments awaiting manager approval can be approved."))
+        if any(move.state != 'draft' for move in self.move_id):
+            raise UserError(_("Please review the linked journal entry before approving this payment."))
 
-        return record
+        # Odoo's action_post skips the custom manager state. Return to draft
+        # within this transaction so Odoo runs its checks and posts the entry.
+        payments = self.with_context(manager_approval_from_payment=True)
+        payments.write({'state': 'draft'})
+        return super(AccountPaymentInh, payments).action_post()
 
     @api.model
     def fields_view_get(self, view_id=None, view_type='form', toolbar=False, submenu=False):
